@@ -1,0 +1,153 @@
+\documentclass[11pt]{article}
+\usepackage{theme}
+\usepackage{shortcuts}
+
+\title{Evaluating and Extending \textit{catch22} for Time-Series Classification}
+\author{
+Albert Moulin \email{albert.moulin@ens-paris-saclay.fr} \\
+Mathis Lastname \email{mathis.lastname@ens-paris-saclay.fr}
+}
+\date{January 2027}
+
+\begin{document}
+\maketitle
+
+\section{Introduction and contributions}
+
+Time-series classification relies mainly on two paradigms. Shape-based baselines such as Euclidean 1-NN and DTW 1-NN compare raw signals directly; they excel on short, aligned series, but scale poorly and lack interpretability. Feature-based methods summarize each series into dynamical statistics usable by standard classifiers. Because full libraries like \textit{hctsa} (Fulcher \& Jones, 2017; $>7{,}500$ features) are slow and redundant, Lubba et al.\ (2019) introduced \textit{catch22}, a fast set of 22 canonical features. On UCR datasets, however, \textit{catch22} with a single Decision Tree still trails Euclidean 1-NN and DTW 1-NN. We investigate whether stronger classifiers on the same 22 features can beat DTW 1-NN, and how robust \textit{catch22} is under signal perturbations.
+
+Both students contributed equally: Albert implemented the UCR pipeline, caching, paper reproductions, and classifier benchmark, while Mathis worked on the method summary, data diagnosis, robustness tests, and analysis; both co-wrote the report. AI was used only for code debugging and \LaTeX{} formatting, while all design choices and analyses are our own. We reused \texttt{pycatch22}, \texttt{aeon}'s UCR loader and reference \texttt{1NN-DTW} scores, and \texttt{scikit-learn} classifiers ($\approx 25\%$ library wrappers), and wrote the remaining notebook code ourselves ($\approx 75\%$). Beyond reproducing Figs.~4C, 5, 6B, 7, and 8 on 86 UCR tasks, we evaluate six classifiers with Wilcoxon tests (where \texttt{ExtraTrees} and \texttt{RandomForest} beat DTW 1-NN by $+3.1$ points) and run a four-perturbation robustness study.
+
+\section{Method}
+
+Lubba et al.\ (2019) extracted \textit{catch22} from 7{,}658 \textit{hctsa} features over $M=93$ UCR tasks. First, 766 mean/variance-sensitive features (uninformative on $z$-scored UCR data) and 2{,}101 features failing on $>20\%$ of datasets were dropped, leaving 4{,}791 candidates. Each feature $i$ was then scored alone on task $j$ with a Decision Tree under stratified cross-validation via class-balanced accuracy $a_{i,j}$, normalized by the task mean $\bar{a}_j$ and averaged across tasks:
+\begin{equation}
+    a_{i,j} = \frac{1}{\sum_{l} w_l}\sum_{l=1}^{N_{\text{TS}}} \one(\hat{y}_l = y_l)\, w_l, \qquad
+    a_{i,j}^{n} = \frac{a_{i,j}}{\bar{a}_j}, \qquad
+    a_{i}^{n,c} = \frac{1}{M}\sum_{j=1}^{M} a_{i,j}^{n},
+\end{equation}
+with weights $w_l = (\sum_{m} \one(y_m = y_l))^{-1}$. Next, 1{,}000 label permutations per task yielded $p$-values combined by Fisher's method and Holm--Bonferroni correction ($\alpha=0.05$), discarding 145 chance-level features. Thresholding at $a_i^{n,c} > \mu + \sigma$ retained 710 features, which were clustered via complete-linkage hierarchical clustering on correlation distance $d_{ij} = 1 - r(a_i^n, a_j^n)$ at $\gamma = 0.2$ into 22 clusters. Selecting one fast, interpretable feature per cluster produced \textit{catch22} (seven families, Table~\ref{tab:catch22_families} in Appendix). In \texttt{pycatch22}, series are internally $z$-scored and computed in C in near-linear time ($\bigo(N^{1.07})$, $9.7\text{ ms}$ at $N=10{,}000$; Fig.~\ref{fig:complexity}).
+
+Following the paper, we evaluate unbalanced accuracy on official UCR train/test splits. On the same 22 features, we compare \texttt{DecisionTree} against \texttt{RandomForest} (200 trees), \texttt{ExtraTrees} (200 trees), \texttt{KNN} ($k=1,5$), and RBF \texttt{SVM} (with \texttt{StandardScaler} fitted on train only for \texttt{KNN} and \texttt{SVM}), using two-sided paired Wilcoxon tests against DTW 1-NN. For robustness, models trained on clean series are evaluated on perturbed test series under four corruptions: Gaussian noise $x + \sigma\,\mathrm{std}(x)\,\varepsilon$ ($\sigma \in [0,1]$), random circular shifts up to $\pm \rho N$ ($\rho \in [0,0.5]$), $\pm 5\,\mathrm{std}(x)$ spikes on $p \in [0,10\%]$ of points, and missing values ($p \in [0,30\%]$, passed uninterpolated to \texttt{catch22} vs.\ linearly interpolated for 1-NN).
+
+\section{Data}
+
+We use the 86 fixed-length univariate UCR datasets available in \texttt{aeon} out of the paper's 93 tasks (136{,}797 series; train sizes 16--8{,}926, test sizes 20--8{,}236, lengths $N=24$--$2{,}709$, and 2--60 classes). Extraction via \texttt{pycatch22} produces zero \texttt{NaN}/\texttt{Inf} values and finishes in 41.4\,s total ($0.48\text{ s}$/dataset). For the robustness benchmark, we use a balanced 10-dataset subset where repeated DTW runs remain fast: \texttt{ShapeletSim}, \texttt{Plane}, \texttt{GunPoint}, \texttt{CBF}, \texttt{Coffee}, \texttt{Beef}, \texttt{ECG200}, \texttt{BeetleFly}, \texttt{BirdChicken}, and \texttt{SyntheticControl}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.72\linewidth]{fig1_data_diagnosis.png}
+    \caption{Temporal and Welch spectral diagnosis of three UCR datasets with distinct structures.}
+    \label{fig:diagnosis}
+\end{figure}
+
+Figure~\ref{fig:diagnosis} diagnoses three structural regimes. In \texttt{ShapeletSim}, unaligned events yield flat time-domain means, but the Welch power spectral density separates Class~1 via excess low-frequency power, favoring \textit{catch22}. In \texttt{Plane}, aligned class templates directly favor shape-based 1-NN. In \texttt{CinCECGTorso}, classes share similar waveforms shifted in time around indices 580--780, explaining why Euclidean 1-NN ($89.7\%$) beats DTW 1-NN ($65.1\%$), whose warping removes informative phase offsets.
+
+\section{Results}
+
+\subsection{Paper Benchmark Reproduction}
+
+On the 86 UCR tasks, \texttt{catch22 + DecisionTree} reaches \textbf{67.8\%} mean accuracy (paper: 69\%), trailing \texttt{Euclidean 1-NN} (\textbf{70.4\%}, paper: 71\%) and \texttt{DTW 1-NN} (\textbf{73.5\%}, paper: 74\%). Figure~\ref{fig:repro6b} reproduces Fig.~6B with the same seven datasets: \textit{catch22} wins on spectral/dynamical tasks (\texttt{ShapeletSim}: $99.4\%$ vs.\ $65.0\%$ DTW; \texttt{SmallKitchenAppliances}: $69.9\%$ vs.\ $34.1\%$ Euclidean) and loses on aligned shapes (\texttt{Plane}: $88.6\%$ vs.\ $100\%$ DTW). The gap on \texttt{OSULeaf} ($54.5\%$ vs.\ $86.7\%$ in the paper) illustrates single-tree variance. Appendix Figs.~\ref{fig:complexity}, \ref{fig:heatmap}, and~\ref{fig:sfs2d} further confirm $\bigo(N^{1.07})$ scaling, low inter-feature redundancy, and 2D interpretability ($100\%$ accuracy on \texttt{ShapeletSim} with \texttt{stretch\_decreasing} alone, and $94\%$ on \texttt{Plane} with two autocorrelation features).
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.42\linewidth]{fig2_paper_repro_6b.png}
+    \caption{Reproduction of Fig.~6B (Lubba et al., 2019) across 86 UCR datasets.}
+    \label{fig:repro6b}
+\end{figure}
+
+\subsection{Classifier Selection on the 22 Features}
+
+Table~\ref{tab:classifiers} and Figure~\ref{fig:classifiers} show that the single Decision Tree severely underuses the 22 features. Feature-space \texttt{KNN} improves little ($69.0\%$ at $k=1$, $67.6\%$ at $k=5$) because irrelevant features dilute Euclidean distances even after scaling, while \texttt{SVM (RBF)} reaches $71.0\%$ and already beats raw \texttt{Euclidean 1-NN}. Tree ensembles reverse the paper's ranking: \texttt{RandomForest} ($76.1\%$) and \texttt{ExtraTrees} ($76.6\%$) gain $+8.3$ to $+8.8$ points over a single tree ($p < 10^{-12}$) and significantly beat \texttt{DTW 1-NN} (55/86 wins for \texttt{ExtraTrees}, $p=0.0041$). Ensembles select relevant features per split and model nonlinear interactions in milliseconds.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Method} & \textbf{Mean} & \textbf{Med.} & \textbf{$>$ DT} & \textbf{$>$ DTW} & \textbf{$p$ (DTW)} \\
+\midrule
+\textbf{catch22 + ExtraTrees}   & \textbf{0.766} & \textbf{0.782} & 79/86 & \textbf{55/86} & \textbf{0.0041} \\
+\textbf{catch22 + RandomForest} & \textbf{0.761} & \textbf{0.773} & 78/86 & \textbf{52/86} & \textbf{0.0228} \\
+DTW 1-NN (raw)                  & 0.735          & 0.752          & 59/86 & ---            & ---             \\
+catch22 + SVM (RBF)             & 0.710          & 0.729          & 66/86 & 37/86          & 0.0984          \\
+Euclidean 1-NN (raw)            & 0.704          & 0.725          & 58/86 & 32/86          & 0.0023          \\
+catch22 + KNN ($k=1$)           & 0.690          & 0.700          & 50/86 & 23/86          & $2.7\times 10^{-5}$ \\
+catch22 + DecisionTree          & 0.678          & 0.699          & ---   & 25/86          & $4.0\times 10^{-5}$ \\
+catch22 + KNN ($k=5$)           & 0.676          & 0.702          & 50/86 & 27/86          & $2.7\times 10^{-5}$ \\
+\bottomrule
+\end{tabular}
+\caption{Accuracy over 86 UCR tasks and paired Wilcoxon $p$-values versus DTW 1-NN.}
+\label{tab:classifiers}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.78\linewidth]{fig3_classifiers.png}
+    \caption{Multi-classifier benchmark on the 22 features across 86 UCR datasets.}
+    \label{fig:classifiers}
+\end{figure}
+
+\subsection{Perturbation Robustness}
+
+Figure~\ref{fig:robustness} compares accuracy on the 10-dataset panel under test-time perturbations. Under circular phase shifts, \texttt{catch22 + ExtraTrees} leads everywhere ($89.5\% \to 67.1\%$ at $\pm 50\%$), and even \texttt{catch22 + DecisionTree} ($61.8\%$) beats \texttt{DTW 1-NN} ($56.0\%$) past $20\%$ shift while \texttt{Euclidean 1-NN} drops to $43.9\%$, confirming near-invariance to translation. Under Gaussian noise and $\pm 5\sigma$ spikes, however, \texttt{Euclidean 1-NN} ($70.0\%$ at $\sigma=1$; $66.6\%$ at $10\%$ spikes) and \texttt{DTW 1-NN} outperform \texttt{catch22 + ExtraTrees} ($46.6\%$ noise; $44.6\%$ spikes). Pointwise $L_2$ distance averages zero-mean noise over all $N$ points, whereas \textit{catch22} relies on first differences, local 3-step forecast errors, and outlier timings, and internal $z$-scoring lets spikes inflate variance and compress the signal. Under missing values, uninterpolated \texttt{catch22} holds up to $10\%$ dropout ($82.1\%$) but drops to $57.0\%$ at $30\%$ as point removal alters the effective sampling rate, whereas linear interpolation keeps 1-NN above $78.5\%$.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.72\linewidth]{fig4_robustness.png}
+    \caption{Mean test accuracy across 10 UCR datasets under four test-time perturbations.}
+    \label{fig:robustness}
+\end{figure}
+
+Overall, \textit{catch22} with \texttt{ExtraTrees} or \texttt{RandomForest} turns 22 interpretable features into a fast classifier that beats DTW 1-NN on clean and phase-shifted data, though noisy, spiky, or incomplete signals require basic preprocessing (denoising, outlier clipping, or interpolation) before feature extraction.
+
+\clearpage
+\appendix
+\section*{Appendix}
+
+Supporting feature summary and complementary reproductions of Figs.~4C, 5, and 8 from Lubba et al.\ (2019), discussed in Sections~2 and~4.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llp{7.4cm}}
+\toprule
+\textbf{Family} & \textbf{\#} & \textbf{Short names in \texttt{pycatch22}} \\
+\midrule
+Value distribution & 2 & \texttt{mode\_5}, \texttt{mode\_10} \\
+Simple temporal statistics & 3 & \texttt{stretch\_high}, \texttt{outlier\_timing\_pos}, \texttt{outlier\_timing\_neg} \\
+Linear autocorrelation & 5 & \texttt{acf\_timescale}, \texttt{acf\_first\_min}, \texttt{low\_freq\_power}, \texttt{median\_freq}, \texttt{forecast\_error} \\
+Nonlinear autocorrelation & 3 & \texttt{trev}, \texttt{ami2}, \texttt{ami\_timescale} \\
+Successive differences & 5 & \texttt{high\_fluctuation}, \texttt{stretch\_decreasing}, \texttt{entropy\_pairs}, \texttt{whiten\_timescale}, \texttt{embedding\_dist} \\
+Fluctuation scaling & 2 & \texttt{dfa}, \texttt{rs\_range} \\
+Periodicity \& transitions & 2 & \texttt{periodicity}, \texttt{transition\_variance} \\
+\bottomrule
+\end{tabular}
+\caption{The 22 canonical \textit{catch22} features grouped into 7 families (Section~2).}
+\label{tab:catch22_families}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.58\linewidth]{figA1_complexity.png}
+    \caption{Reproduction of Fig.~4C: extraction runtime of \texttt{pycatch22} vs.\ length $N$ ($\bigo(N^{1.07})$, $9.7\text{ ms}$ at $N=10{,}000$).}
+    \label{fig:complexity}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.86\linewidth]{figA2_diversity_heatmap.png}
+    \caption{Reproduction of Fig.~5: $z$-scored univariate balanced accuracy of each \textit{catch22} feature across 86 UCR tasks.}
+    \label{fig:heatmap}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.84\linewidth]{figA3_sfs_2d.png}
+    \caption{Reproduction of Fig.~8: 2D Sequential Forward Selection projections on \texttt{ShapeletSim} ($100\%$) and \texttt{Plane} ($94\%$).}
+    \label{fig:sfs2d}
+\end{figure}
+
+\end{document}
