@@ -8,3 +8,9 @@ wheels/
 
 # Virtual environments
 .venv
+# Notebook de travail
+Mathis.ipynb
+
+# Données téléchargées
+data_hctsa/
+data_ucr/
